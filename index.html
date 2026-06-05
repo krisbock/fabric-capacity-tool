@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Microsoft Fabric Capacity Planner</title>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <div class="header-row">
+      <div>
+        <h1>Microsoft Fabric Capacity Planner</h1>
+        <p class="sub">Plan 12 months of CU demand against a Reserved Instance (RI) commitment, with automatic PAYG F-SKU top-up.</p>
+      </div>
+      <div class="header-actions">
+        <button id="exportConfigBtn" class="secondary" title="Download all current settings, pricing overrides, and monthly CU values as a JSON file.">Export config</button>
+        <button id="importConfigBtn" class="secondary" title="Load a previously exported JSON config file to restore settings and monthly values.">Import config</button>
+        <button id="resetBtn" class="secondary" title="Clear all inputs and remove saved data for this profile, restoring defaults.">Clear config</button>
+        <input type="file" id="importConfigFile" accept="application/json,.json" hidden />
+      </div>
+    </div>
+  </header>
+
+  <section class="controls card">
+    <div class="row row-even">
+      <label title="The Reserved Instance SKU you commit to up front. Its CU capacity covers baseline demand each month; any shortfall is filled by PAYG top-up.">
+        Reserved capacity (RI) SKU
+        <select id="riSku"></select>
+      </label>
+      <label title="Azure region (or 'Custom') used to look up list prices. Prices in the table below auto-populate from this selection.">
+        Region / price list
+        <select id="region"></select>
+      </label>
+      <label title="Billable hours per month used to convert hourly $/CU rates into monthly cost. 730 is the Azure default (8760 / 12).">
+        Hours per month
+        <input type="number" id="hoursPerMonth" value="730" min="1" step="1" />
+      </label>
+      <label title="Length of the Reserved Instance commitment. 3-year RIs are cheaper per hour than 1-year RIs.">
+        RI term
+        <select id="riTerm">
+          <option value="1">1 year</option>
+          <option value="3">3 year</option>
+        </select>
+      </label>
+      <label title="F-SKU size used to round up PAYG top-up capacity when monthly demand exceeds the RI. Smaller increments fit demand more tightly; larger increments reduce SKU count.">
+        PAYG top-up SKU increment
+        <select id="topupIncrement"></select>
+      </label>
+    </div>
+    <div class="row">
+      <label class="grow" title="Target percentage of RI capacity to consume before PAYG top-up kicks in. Lower values leave headroom; 100% uses the full RI before topping up.">
+        Target utilization <span id="targetUtilizationOut" class="sub">100%</span>
+        <input type="range" id="targetUtilization" min="1" max="100" step="1" value="100" />
+      </label>
+      <label class="quick-fill" title="Set the CU demand value to apply to every month at once. Click 'Apply to all months' to fill the plan table.">
+        Quick-fill CU demand for all 12 months
+        <input type="number" id="bulkCu" placeholder="e.g. 96" min="0" step="1" />
+      </label>
+      <button id="applyBulk" title="Copy the quick-fill value into all 12 months of the plan table.">Apply to all months</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>12-month plan</h2>
+    <div class="table-wrap">
+      <table id="planTable">
+        <thead>
+          <tr>
+            <th title="Calendar month in the 12-month plan.">Month</th>
+            <th title="Capacity Units required for this month. Enter your forecasted demand here.">CU required</th>
+            <th title="Override the default Reserved Instance SKU for this month only. Leave as default to use the global RI SKU.">RI SKU (override)</th>
+            <th title="CU provided by the selected RI SKU for this month.">RI CU</th>
+            <th title="CU still needed after the RI is applied. Drives the PAYG top-up SKU.">Shortfall CU</th>
+            <th title="Smallest F-SKU (rounded up to the selected increment) that covers the shortfall this month.">PAYG top-up SKU</th>
+            <th title="Monthly cost of the Reserved Instance at the selected term.">RI cost</th>
+            <th title="Monthly cost of the PAYG top-up SKU billed hourly across the month.">PAYG cost</th>
+            <th title="Sum of RI cost and PAYG cost for the month.">Monthly total</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+        <tfoot>
+          <tr>
+            <th colspan="6" style="text-align:right">Annual totals</th>
+            <th id="totRi">$0</th>
+            <th id="totPayg">$0</th>
+            <th id="totAll">$0</th>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+    <div class="table-actions">
+      <button id="exportBtn" class="secondary" title="Download the 12-month plan table as a CSV file.">Export CSV</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Total monthly cost (RI + PAYG, stacked)</h2>
+    <div id="chart"></div>
+    <div class="legend">
+      <span><i class="sw ri"></i>RI cost</span>
+      <span><i class="sw payg"></i>PAYG cost</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>What-if: larger up-front RI commitment</h2>
+    <p class="sub">Compare your current plan (RI + per-month PAYG top-up) against a larger reserved capacity purchased up front. PAYG top-up is still applied to any month that exceeds the what-if RI.</p>
+    <div class="row">
+      <label title="Alternative larger RI SKU to compare against your current plan. Larger RIs cost more up front but may reduce PAYG top-up.">
+        What-if RI SKU
+        <select id="whatIfSku"></select>
+      </label>
+      <label title="Commitment length for the what-if RI. 3-year terms have lower hourly rates than 1-year.">
+        What-if RI term
+        <select id="whatIfTerm">
+          <option value="1">1 year</option>
+          <option value="3">3 year</option>
+        </select>
+      </label>
+      <div class="grow"></div>
+      <div class="kpi">
+        <div class="kpi-label">Current annual total</div>
+        <div class="kpi-value" id="kpiCurrent">$0</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">What-if annual total</div>
+        <div class="kpi-value" id="kpiWhatIf">$0</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Annual savings</div>
+        <div class="kpi-value" id="kpiSavings">$0</div>
+      </div>
+    </div>
+    <div id="whatIfChart"></div>
+    <div class="legend">
+      <span><i class="sw cur"></i>Current plan</span>
+      <span><i class="sw wi"></i>What-if plan</span>
+    </div>
+  </section>
+
+  <section class="card pricing">
+    <h2>Pricing (editable, USD/hour)</h2>
+    <p class="sub">Prices auto-populate from the selected region using public Microsoft Fabric list rates (base $0.18 per CU per hour in US regions; multiplied by the region factor). RI rates default to ~40.5% off PAYG. Choose <em>Custom</em> in the region selector to freeze the table and edit any value to match your enterprise agreement.</p>
+    <div class="table-wrap">
+      <table id="priceTable">
+        <thead>
+          <tr><th>SKU</th><th>CU</th><th>PAYG $/hr</th><th>RI 1Y $/hr</th><th>RI 3Y $/hr</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <p class="sub">Prices are estimates for planning only. Validate against the Azure pricing page and your enterprise agreement before committing.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
