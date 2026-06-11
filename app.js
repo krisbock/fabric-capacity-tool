@@ -16,6 +16,37 @@ const SKUS = [
   { name: "F2048", cu: 2048, payg: 368.64 }
 ];
 
+// Normalize an RI capacity value to a non-negative CU number.
+// Accepts numbers, numeric strings, or legacy SKU names ("F64", "NONE").
+// Returns 0 for "NONE"/blank/invalid input.
+function toRiCu(value) {
+  if (value == null || value === "") return 0;
+  if (value === "NONE") return 0;
+  if (typeof value === "number") return Math.max(0, Math.floor(value) || 0);
+  const sku = SKUS.find(s => s.name === value);
+  if (sku) return sku.cu;
+  return Math.max(0, Math.floor(+value) || 0);
+}
+
+// Normalize a per-month RI override. null/undefined means "inherit global".
+function toRiOverride(value) {
+  if (value == null || value === "") return null;
+  return toRiCu(value);
+}
+
+// Normalize a demand array to non-negative integers. Falls back to a
+// 12-month zero-filled array when the saved value is missing or invalid.
+function normalizeDemand(value) {
+  if (!Array.isArray(value) || value.length < 1) return Array(12).fill(0);
+  return value.map(v => Math.max(0, Math.floor(+v) || 0));
+}
+
+// Align an RI-override array to a given length. null means "inherit global".
+function alignOverrides(value, len) {
+  return Array.from({ length: len }, (_, i) =>
+    Array.isArray(value) && i < value.length ? toRiOverride(value[i]) : null);
+}
+
 const RI_DISCOUNT = { 1: 0.595, 3: 0.595 };
 
 // Base US PAYG rate per CU per hour. F-SKU PAYG = CU * BASE_CU_RATE * region.multiplier.
@@ -101,6 +132,28 @@ function pricingForRegion(regionId) {
 
 const MONTHS = ["1","2","3","4","5","6","7","8","9","10","11","12"];
 
+// Human-readable label for a plan row (1-based sequence number).
+function monthLabel(i) {
+  return String(i + 1);
+}
+
+// Insert a copy of an existing plan row above or below it. The new row
+// inherits the source row's demand and RI override, then everything is
+// recomputed (row numbers, costs, totals, charts).
+function insertPlanRow(index, where) {
+  if (index < 0 || index >= state.demand.length) return;
+  const at = where === "above" ? index : index + 1;
+  state.demand.splice(at, 0, state.demand[index]);
+  state.riOverride.splice(at, 0, state.riOverride[index]);
+  saveState();
+  renderPlan();
+}
+
+// Close any open per-row insert menus.
+function closeRowMenus() {
+  document.querySelectorAll("[data-row-menu]").forEach(m => { m.hidden = true; });
+}
+
 // Per-browser anonymous profile id. localStorage is already scoped per origin
 // and per browser profile (incognito has its own), so this just namespaces
 // stored state with a stable random id unique to this browser.
@@ -124,18 +177,43 @@ function storageKey() {
 
 const defaultState = () => ({
   hoursPerMonth: 730,
-  riSku: "F64",
+  riCu: 64,
   riTerm: 1,
   region: "eastus",
   pricing: pricingForRegion("eastus"),
   demand: Array(12).fill(0),
-  // null = inherit global riSku; otherwise SKU name string
+  // null = inherit global riCu; otherwise a CU number
   riOverride: Array(12).fill(null),
   whatIfSku: "F256",
   whatIfTerm: 1,
   topupIncrement: "F2",
-  targetUtilization: 100
+  targetUtilization: 100,
+  // Enterprise Agreement discounts (percent off list rates).
+  paygDiscount: 0,
+  riDiscount: 0
 });
+
+// Clamp a discount percentage to the 0–100 range, allowing decimals.
+function clampDiscount(v) {
+  const n = parseFloat(v);
+  if (!isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, Math.round(n * 100) / 100));
+}
+
+// Keep only digits and a single decimal point (for live percentage typing).
+function sanitizeDecimal(str) {
+  let s = String(str).replace(/[^0-9.]/g, "");
+  const dot = s.indexOf(".");
+  if (dot !== -1) {
+    s = s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, "");
+  }
+  return s;
+}
+
+// Format a USD/hour rate for the read-only discounted price cells.
+function fmtRate(n) {
+  return (+n || 0).toFixed(4);
+}
 
 function loadState() {
   try {
@@ -143,14 +221,18 @@ function loadState() {
     if (!raw) return defaultState();
     const saved = JSON.parse(raw);
     const base = defaultState();
+    const demand = normalizeDemand(saved.demand);
     return {
       ...base,
       ...saved,
+      // Migrate legacy SKU-name RI values to numeric CUs.
+      riCu: toRiCu(saved.riCu != null ? saved.riCu : saved.riSku),
       pricing: Array.isArray(saved.pricing) && saved.pricing.length === base.pricing.length
         ? saved.pricing : base.pricing,
-      demand: Array.isArray(saved.demand) && saved.demand.length === 12 ? saved.demand : base.demand,
-      riOverride: Array.isArray(saved.riOverride) && saved.riOverride.length === 12
-        ? saved.riOverride : base.riOverride
+      demand,
+      riOverride: alignOverrides(saved.riOverride, demand.length),
+      paygDiscount: clampDiscount(saved.paygDiscount),
+      riDiscount: clampDiscount(saved.riDiscount)
     };
   } catch {
     return defaultState();
@@ -190,7 +272,7 @@ function computeTopup(shortfall) {
     incrementName: inc.name,
     units,
     cu,
-    paygPerHour: units * inc.payg,
+    paygPerHour: units * inc.payg * paygFactor(),
     label: units === 1 ? inc.name : `${units} × ${inc.name}`
   };
 }
@@ -199,18 +281,33 @@ function riHourly(sku, term) {
   return term === 3 ? sku.ri3 : sku.ri1;
 }
 
+// Net price multipliers after applying Enterprise Agreement discounts.
+function paygFactor() {
+  return 1 - clampDiscount(state.paygDiscount) / 100;
+}
+function riFactor() {
+  return 1 - clampDiscount(state.riDiscount) / 100;
+}
+
+// RI $/hour per single CU, derived from the pricing table so Custom edits and
+// region selection are respected. Picks the first SKU with a positive CU.
+function riHourlyPerCu(term) {
+  const ref = state.pricing.find(s => s.cu > 0) || state.pricing[0];
+  if (!ref || !ref.cu) return 0;
+  return (riHourly(ref, term) / ref.cu) * riFactor();
+}
+
 function computeMonth(cuRequired, monthIdx) {
-  const riName = state.riOverride[monthIdx] || state.riSku;
-  const ri = getSku(riName);
-  const riCu = ri ? ri.cu : 0;
-  const riCost = ri ? riHourly(ri, state.riTerm) * state.hoursPerMonth : 0;
+  const override = state.riOverride[monthIdx];
+  const riCu = override != null ? override : (+state.riCu || 0);
+  const riCost = riCu > 0 ? riHourlyPerCu(state.riTerm) * riCu * state.hoursPerMonth : 0;
 
   const shortfall = Math.max(0, cuRequired - riCu);
   const topup = computeTopup(shortfall);
   const paygCost = topup ? topup.paygPerHour * state.hoursPerMonth : 0;
 
   return {
-    riName: ri ? ri.name : (riName === "NONE" ? "None" : "—"),
+    riName: riCu > 0 ? `${riCu} CU` : "None",
     riCu, riCost,
     shortfall,
     topupName: topup ? topup.label : "—",
@@ -226,9 +323,8 @@ function renderControls() {
     .map(s => `<option value="${s.name}">${s.name} (${s.cu} CU)</option>`)
     .join("");
 
-  const riSel = $("#riSku");
-  riSel.innerHTML = skuOptions;
-  riSel.value = state.riSku;
+  const riInput = $("#riCu");
+  if (riInput) riInput.value = state.riCu || "";
 
   const regionSel = $("#region");
   regionSel.innerHTML = REGIONS
@@ -258,16 +354,11 @@ function renderControls() {
   if (utilSlider) utilSlider.value = state.targetUtilization;
   const utilOut = $("#targetUtilizationOut");
   if (utilOut) utilOut.textContent = `${state.targetUtilization}%`;
-}
 
-function overrideOptions(selected) {
-  const hasOverride = !!selected;
-  let opts = `<option value="" ${hasOverride ? "" : "selected"}>---</option>`;
-  opts += `<option value="NONE" ${selected === "NONE" ? "selected" : ""}>None (PAYG only)</option>`;
-  opts += state.pricing
-    .map(s => `<option value="${s.name}" ${s.name === selected ? "selected" : ""}>${s.name} (${s.cu} CU)</option>`)
-    .join("");
-  return opts;
+  const paygDisc = $("#paygDiscount");
+  if (paygDisc) paygDisc.value = state.paygDiscount || "";
+  const riDisc = $("#riDiscount");
+  if (riDisc) riDisc.value = state.riDiscount || "";
 }
 
 function renderPlan() {
@@ -288,10 +379,21 @@ function renderPlan() {
       : "—";
     return `
       <tr>
-        <td>${MONTHS[i]}</td>
+        <td class="month-cell">
+          <span class="row-num">${monthLabel(i)}</span>
+          <span class="row-actions">
+            <button type="button" class="row-add-btn" data-add-row="${i}" title="Insert a row" aria-label="Insert a row">+</button>
+            <span class="row-menu" data-row-menu="${i}" hidden>
+              <button type="button" data-insert="above" data-row="${i}">Insert row above</button>
+              <button type="button" data-insert="below" data-row="${i}">Insert row below</button>
+            </span>
+          </span>
+        </td>
         <td><input type="number" min="0" step="1" data-month="${i}" value="${cu}" onclick="this.select()"></td>
         <td>
-          <select data-override="${i}">${overrideOptions(state.riOverride[i] || "")}</select>
+          <input type="text" inputmode="numeric" pattern="[0-9]*" data-override="${i}"
+                 value="${state.riOverride[i] != null ? state.riOverride[i] : ""}"
+                 placeholder="${state.riCu || 0}" onclick="this.select()">
         </td>
         <td>${r.riCu}</td>
         <td>${shortPill}</td>
@@ -319,19 +421,41 @@ function renderPlan() {
     inp.addEventListener("keydown", e => {
       if (e.key !== "Tab" || e.shiftKey) return;
       const i = +e.target.dataset.month;
-      if (i >= MONTHS.length - 1) return;
+      if (i >= state.demand.length - 1) return;
       e.preventDefault();
       renderPlan();
       const next = document.querySelector(`input[data-month="${i + 1}"]`);
       if (next) { next.focus(); next.select(); }
     });
   });
-  tbody.querySelectorAll("select[data-override]").forEach(sel => {
-    sel.addEventListener("change", e => {
+  tbody.querySelectorAll("input[data-override]").forEach(inp => {
+    inp.addEventListener("input", e => {
       const i = +e.target.dataset.override;
-      const v = e.target.value;
-      state.riOverride[i] = v ? v : null;
-      saveState(); renderPlan(); renderChart();
+      const cleaned = e.target.value.replace(/[^0-9]/g, "");
+      if (cleaned !== e.target.value) e.target.value = cleaned;
+      state.riOverride[i] = cleaned === "" ? null : Math.max(0, parseInt(cleaned, 10) || 0);
+      saveState();
+      const liveResults = state.demand.map((cu, idx) => computeMonth(cu, idx));
+      renderWhatIf(liveResults);
+      renderChart(liveResults);
+    });
+    inp.addEventListener("change", () => renderPlan());
+  });
+
+  tbody.querySelectorAll(".row-add-btn").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      const row = btn.dataset.addRow;
+      const menu = tbody.querySelector(`[data-row-menu="${row}"]`);
+      const wasOpen = menu && !menu.hidden;
+      closeRowMenus();
+      if (menu && !wasOpen) menu.hidden = false;
+    });
+  });
+  tbody.querySelectorAll("[data-insert]").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.stopPropagation();
+      insertPlanRow(+btn.dataset.row, btn.dataset.insert);
     });
   });
 
@@ -341,13 +465,16 @@ function renderPlan() {
 
 function renderPricing() {
   const tbody = $("#priceTable tbody");
+  const pf = paygFactor();
+  const rf = riFactor();
   tbody.innerHTML = state.pricing.map((s, i) => `
     <tr>
       <td>${s.name}</td>
       <td>${s.cu}</td>
       <td><input type="number" step="0.0001" min="0" data-field="payg" data-i="${i}" value="${s.payg}"></td>
+      <td class="ea-col">${fmtRate(s.payg * pf)}</td>
       <td><input type="number" step="0.0001" min="0" data-field="ri1"  data-i="${i}" value="${s.ri1}"></td>
-      <td><input type="number" step="0.0001" min="0" data-field="ri3"  data-i="${i}" value="${s.ri3}"></td>
+      <td class="ea-col">${fmtRate(s.ri1 * rf)}</td>
     </tr>
   `).join("");
 
@@ -356,6 +483,10 @@ function renderPricing() {
       const i = +e.target.dataset.i;
       const f = e.target.dataset.field;
       state.pricing[i][f] = Math.max(0, +e.target.value || 0);
+      const s = state.pricing[i];
+      const cells = e.target.closest("tr").cells;
+      cells[3].textContent = fmtRate(s.payg * paygFactor());
+      cells[5].textContent = fmtRate(s.ri1 * riFactor());
       saveState(); renderPlan();
     });
   });
@@ -367,7 +498,7 @@ function renderChart(results) {
   const pad = { l: 50, r: 16, t: 14, b: 28 };
   const innerW = W - pad.l - pad.r;
   const innerH = H - pad.t - pad.b;
-  const n = 12;
+  const n = results.length;
   const groupW = innerW / n;
   const barW = Math.max(10, Math.min(48, groupW - 12));
 
@@ -399,13 +530,13 @@ function renderChart(results) {
     const topY = pad.t + innerH - riH - pgH;
     return `
       <rect class="bar-ri"   x="${gx}" y="${pad.t + innerH - riH}" width="${barW}" height="${riH}">
-        <title>${MONTHS[i]} RI: ${money2(r.riCost)}</title>
+        <title>${monthLabel(i)} RI: ${money2(r.riCost)}</title>
       </rect>
       <rect class="bar-payg" x="${gx}" y="${topY}"                 width="${barW}" height="${pgH}">
-        <title>${MONTHS[i]} PAYG: ${money2(r.paygCost)}</title>
+        <title>${monthLabel(i)} PAYG: ${money2(r.paygCost)}</title>
       </rect>
       ${total > 0 ? `<text class="total-label" x="${gx + barW / 2}" y="${topY - 4}" text-anchor="middle">${money(total)}</text>` : ""}
-      <text class="month-label" x="${gx + barW / 2}" y="${H - 10}">${MONTHS[i]}</text>
+      <text class="month-label" x="${gx + barW / 2}" y="${H - 10}">${monthLabel(i)}</text>
     `;
   }).join("");
 
@@ -421,7 +552,7 @@ function renderChart(results) {
 function computeWhatIfMonth(cuRequired) {
   const ri = getSku(state.whatIfSku);
   const riCu = ri ? ri.cu : 0;
-  const riCost = ri ? riHourly(ri, state.whatIfTerm) * state.hoursPerMonth : 0;
+  const riCost = ri ? riHourly(ri, state.whatIfTerm) * riFactor() * state.hoursPerMonth : 0;
   const shortfall = Math.max(0, cuRequired - riCu);
   const topup = computeTopup(shortfall);
   const paygCost = topup ? topup.paygPerHour * state.hoursPerMonth : 0;
@@ -456,12 +587,12 @@ function renderWhatIf(currentResults) {
   const pad = { l: 60, r: 16, t: 14, b: 36 };
   const innerW = W - pad.l - pad.r;
   const innerH = H - pad.t - pad.b;
-  const n = 12;
+  const n = cur.length;
 
   const max = Math.max(1, ...cur, ...wi);
   const niceMax = niceCeil(max);
 
-  const x = i => pad.l + (innerW * i) / (n - 1);
+  const x = i => pad.l + (innerW * i) / Math.max(1, n - 1);
   const y = v => pad.t + innerH - (v / niceMax) * innerH;
 
   const gridLines = [];
@@ -499,16 +630,16 @@ function renderWhatIf(currentResults) {
 }
 
 function exportCsv() {
-  const rows = [["Month","CU required","RI SKU","RI CU","Shortfall CU","PAYG SKU","PAYG CU","Hours","RI cost (USD)","PAYG cost (USD)","Total (USD)"]];
+  const rows = [["Month","CU required","RI CU","Shortfall CU","PAYG SKU","PAYG CU","Hours","RI cost (USD)","PAYG cost (USD)","Total (USD)"]];
   let totRi = 0, totPayg = 0;
   state.demand.forEach((cu, i) => {
     const r = computeMonth(cu, i);
     totRi += r.riCost; totPayg += r.paygCost;
-    rows.push([MONTHS[i], cu, r.riName, r.riCu, r.shortfall,
+    rows.push([monthLabel(i), cu, r.riCu, r.shortfall,
       r.shortfall > 0 ? r.topupName : "", r.shortfall > 0 ? r.topupCu : 0,
       state.hoursPerMonth, r.riCost.toFixed(2), r.paygCost.toFixed(2), r.total.toFixed(2)]);
   });
-  rows.push(["Total","","","","","","","", totRi.toFixed(2), totPayg.toFixed(2), (totRi + totPayg).toFixed(2)]);
+  rows.push(["Total","","","","","","", totRi.toFixed(2), totPayg.toFixed(2), (totRi + totPayg).toFixed(2)]);
 
   const csv = rows.map(r => r.map(v => {
     const s = String(v);
@@ -541,7 +672,7 @@ function exportConfig() {
     exportedAt: new Date().toISOString(),
     state: {
       hoursPerMonth: state.hoursPerMonth,
-      riSku: state.riSku,
+      riCu: state.riCu,
       riTerm: state.riTerm,
       region: state.region,
       pricing: state.pricing,
@@ -550,7 +681,9 @@ function exportConfig() {
       whatIfSku: state.whatIfSku,
       whatIfTerm: state.whatIfTerm,
       topupIncrement: state.topupIncrement,
-      targetUtilization: state.targetUtilization
+      targetUtilization: state.targetUtilization,
+      paygDiscount: state.paygDiscount,
+      riDiscount: state.riDiscount
     }
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -575,16 +708,22 @@ function importConfigFromFile(e) {
       if (parsed.format && parsed.format !== CONFIG_FORMAT) {
         if (!confirm("This file isn't tagged as a Fabric Capacity Planner config. Import anyway?")) return;
       }
+      // Discounts may live under state (current format) or at the top level
+      // (older/flat exports). Pick whichever is present.
+      const incomingPaygDiscount = incoming.paygDiscount != null ? incoming.paygDiscount : parsed.paygDiscount;
+      const incomingRiDiscount = incoming.riDiscount != null ? incoming.riDiscount : parsed.riDiscount;
       const base = defaultState();
+      const demand = normalizeDemand(incoming.demand);
       const merged = {
         ...base,
         ...incoming,
+        riCu: toRiCu(incoming.riCu != null ? incoming.riCu : incoming.riSku),
         pricing: Array.isArray(incoming.pricing) && incoming.pricing.length === base.pricing.length
           ? incoming.pricing : base.pricing,
-        demand: Array.isArray(incoming.demand) && incoming.demand.length === 12
-          ? incoming.demand.map(v => Math.max(0, +v || 0)) : base.demand,
-        riOverride: Array.isArray(incoming.riOverride) && incoming.riOverride.length === 12
-          ? incoming.riOverride : base.riOverride
+        demand,
+        riOverride: alignOverrides(incoming.riOverride, demand.length),
+        paygDiscount: clampDiscount(incomingPaygDiscount),
+        riDiscount: clampDiscount(incomingRiDiscount)
       };
       Object.assign(state, merged);
       saveState();
@@ -601,21 +740,27 @@ function importConfigFromFile(e) {
 }
 
 function bindControls() {
-  $("#riSku").addEventListener("change", e => { state.riSku = e.target.value; saveState(); renderPlan(); });
+  document.addEventListener("click", closeRowMenus);
+  $("#riCu").addEventListener("input", e => {
+    const cleaned = e.target.value.replace(/[^0-9]/g, "");
+    if (cleaned !== e.target.value) e.target.value = cleaned;
+    state.riCu = cleaned === "" ? 0 : Math.max(0, parseInt(cleaned, 10) || 0);
+    saveState(); renderPlan();
+  });
   $("#region").addEventListener("change", e => {
     state.region = e.target.value;
     const newPricing = pricingForRegion(state.region);
     if (newPricing) state.pricing = newPricing;
     saveState(); renderControls(); renderPricing(); renderPlan();
   });
-  $("#riTerm").addEventListener("change", e => { state.riTerm = +e.target.value; saveState(); renderPlan(); });
+  $("#riTerm").addEventListener("change", e => { state.riTerm = +e.target.value; saveState(); renderControls(); renderPricing(); renderPlan(); });
   $("#hoursPerMonth").addEventListener("input", e => {
     state.hoursPerMonth = Math.max(1, +e.target.value || 730);
     saveState(); renderPlan();
   });
   $("#applyBulk").addEventListener("click", () => {
     const v = Math.max(0, +$("#bulkCu").value || 0);
-    state.demand = Array(12).fill(v);
+    state.demand = Array(state.demand.length).fill(v);
     saveState(); renderPlan();
   });
   $("#exportBtn").addEventListener("click", exportCsv);
@@ -635,6 +780,18 @@ function bindControls() {
     state.targetUtilization = Math.max(1, Math.min(100, +e.target.value || 100));
     $("#targetUtilizationOut").textContent = `${state.targetUtilization}%`;
     saveState(); renderPlan();
+  });
+  $("#paygDiscount").addEventListener("input", e => {
+    const cleaned = sanitizeDecimal(e.target.value);
+    if (cleaned !== e.target.value) e.target.value = cleaned;
+    state.paygDiscount = clampDiscount(cleaned);
+    saveState(); renderPricing(); renderPlan();
+  });
+  $("#riDiscount").addEventListener("input", e => {
+    const cleaned = sanitizeDecimal(e.target.value);
+    if (cleaned !== e.target.value) e.target.value = cleaned;
+    state.riDiscount = clampDiscount(cleaned);
+    saveState(); renderPricing(); renderPlan();
   });
   $("#resetBtn").addEventListener("click", () => {
     if (!confirm("Reset all inputs and clear saved data for this profile?")) return;
