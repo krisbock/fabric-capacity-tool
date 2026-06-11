@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Microsoft Fabric Capacity Planner</title>
-<link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="styles.css?v=10" />
 </head>
 <body>
   <header>
@@ -14,9 +14,10 @@
         <p class="sub">Plan 12 months of CU demand against a Reserved Instance (RI) commitment, with automatic PAYG F-SKU top-up.</p>
       </div>
       <div class="header-actions">
-        <button id="exportConfigBtn" class="secondary" title="Download all current settings, pricing overrides, and monthly CU values as a JSON file.">Export config</button>
-        <button id="importConfigBtn" class="secondary" title="Load a previously exported JSON config file to restore settings and monthly values.">Import config</button>
-        <button id="resetBtn" class="secondary" title="Clear all inputs and remove saved data for this profile, restoring defaults.">Clear config</button>
+        <span class="config-label">Config</span>
+        <button id="exportConfigBtn" class="secondary" title="Download all current settings, pricing overrides, and monthly CU values as a JSON file.">Export</button>
+        <button id="importConfigBtn" class="secondary" title="Load a previously exported JSON config file to restore settings and monthly values.">Import</button>
+        <button id="resetBtn" class="secondary" title="Clear all inputs and remove saved data for this profile, restoring defaults.">Clear</button>
         <input type="file" id="importConfigFile" accept="application/json,.json" hidden />
       </div>
     </div>
@@ -24,9 +25,9 @@
 
   <section class="controls card">
     <div class="row row-even">
-      <label title="The Reserved Instance SKU you commit to up front. Its CU capacity covers baseline demand each month; any shortfall is filled by PAYG top-up.">
-        Reserved capacity (RI) SKU
-        <select id="riSku"></select>
+      <label title="The Reserved Instance capacity (in CUs) you commit to up front. Can be any even number; it covers baseline demand each month and any shortfall is filled by PAYG top-up.">
+        Reserved capacity (RI) CUs
+        <input type="text" id="riCu" inputmode="numeric" pattern="[0-9]*" placeholder="e.g. 64" />
       </label>
       <label title="Azure region (or 'Custom') used to look up list prices. Prices in the table below auto-populate from this selection.">
         Region / price list
@@ -69,8 +70,8 @@
           <tr>
             <th title="Calendar month in the 12-month plan.">Month</th>
             <th title="Capacity Units required for this month. Enter your forecasted demand here.">CU required</th>
-            <th title="Override the default Reserved Instance SKU for this month only. Leave as default to use the global RI SKU.">RI SKU (override)</th>
-            <th title="CU provided by the selected RI SKU for this month.">RI CU</th>
+            <th title="Override the Reserved Instance CUs for this month only. Leave blank to use the global RI CUs.">RI CUs (override)</th>
+            <th title="CU provided by the Reserved Instance for this month.">RI CU</th>
             <th title="CU still needed after the RI is applied. Drives the PAYG top-up SKU.">Shortfall CU</th>
             <th title="Smallest F-SKU (rounded up to the selected increment) that covers the shortfall this month.">PAYG top-up SKU</th>
             <th title="Monthly cost of the Reserved Instance at the selected term.">RI cost</th>
@@ -141,11 +142,26 @@
 
   <section class="card pricing">
     <h2>Pricing (editable, USD/hour)</h2>
-    <p class="sub">Prices auto-populate from the selected region using public Microsoft Fabric list rates (base $0.18 per CU per hour in US regions; multiplied by the region factor). RI rates default to ~40.5% off PAYG. Choose <em>Custom</em> in the region selector to freeze the table and edit any value to match your enterprise agreement.</p>
+    <p class="sub">Prices auto-populate from the selected region using public Microsoft Fabric list rates (base $0.18 per CU per hour in US regions; multiplied by the region factor). RI rates default to ~40.5% off PAYG. Enter your Enterprise Agreement discounts in the (EA) column headers to apply them to every month's cost. Choose <em>Custom</em> in the region selector to freeze the table and edit any value to match your enterprise agreement.</p>
     <div class="table-wrap">
       <table id="priceTable">
         <thead>
-          <tr><th>SKU</th><th>CU</th><th>PAYG $/hr</th><th>RI 1Y $/hr</th><th>RI 3Y $/hr</th></tr>
+          <tr>
+            <th>SKU</th>
+            <th>CU</th>
+            <th>PAYG $/hr</th>
+            <th class="ea-col" title="Enterprise Agreement discount applied to all PAYG list rates. Flows into every month's PAYG cost.">
+              PAYG $/hr (EA)
+              <span class="ea-head"><input type="text" id="paygDiscount" inputmode="decimal" placeholder="0" />%</span>
+            </th>
+            <th title="Reserved Instance (1-year) list rate. Enter your Enterprise Agreement discount here to apply it to every month's RI cost.">
+              RI 1Y $/hr
+              <span class="ea-head"><input type="text" id="riDiscount" inputmode="decimal" placeholder="0" />%</span>
+            </th>
+            <th class="ea-col" title="Reserved Instance (1-year) rate after the Enterprise Agreement discount.">
+              RI 1Y $/hr (EA)
+            </th>
+          </tr>
         </thead>
         <tbody></tbody>
       </table>
@@ -156,6 +172,6 @@
     <p class="sub">Prices are estimates for planning only. Validate against the Azure pricing page and your enterprise agreement before committing.</p>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
