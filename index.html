@@ -4,21 +4,23 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Microsoft Fabric Capacity Planner</title>
-<link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body>
   <header>
     <div class="header-row">
       <div>
         <h1>Microsoft Fabric Capacity Planner</h1>
-        <p class="sub">Plan 12 months of CU demand against a Reserved Instance (RI) commitment, with automatic PAYG F-SKU top-up.</p>
+        <p class="sub">Plan monthly CU demand against a Reserved Instance (RI) commitment, with automatic PAYG F-SKU top-up.</p>
       </div>
       <div class="header-actions">
+        <button id="importRiBtn" class="secondary" title="Import an Azure reservations CSV export to build the RI capacity timeline. Switches the plan to Date mode, sets month 1 to the earliest reservation, and adds each reservation across its own term (extending the plan to the latest expiry).">Import RI</button>
         <span class="config-label">Config</span>
         <button id="exportConfigBtn" class="secondary" title="Download all current settings, pricing overrides, and monthly CU values as a JSON file.">Export</button>
         <button id="importConfigBtn" class="secondary" title="Load a previously exported JSON config file to restore settings and monthly values.">Import</button>
         <button id="resetBtn" class="secondary" title="Clear all inputs and remove saved data for this profile, restoring defaults.">Clear</button>
         <input type="file" id="importConfigFile" accept="application/json,.json" hidden />
+        <input type="file" id="importRiFile" accept=".csv,text/csv" hidden />
       </div>
     </div>
   </header>
@@ -55,23 +57,30 @@
         <input type="range" id="targetUtilization" min="1" max="100" step="1" value="100" />
       </label>
       <label class="quick-fill" title="Set the CU demand value to apply to every month at once. Click 'Apply to all months' to fill the plan table.">
-        Quick-fill CU demand for all 12 months
+        Quick-fill CU demand for all months
         <input type="number" id="bulkCu" placeholder="e.g. 96" min="0" step="1" />
       </label>
-      <button id="applyBulk" title="Copy the quick-fill value into all 12 months of the plan table.">Apply to all months</button>
+      <button id="applyBulk" title="Copy the quick-fill value into every month of the plan table.">Apply to all months</button>
     </div>
   </section>
 
   <section class="card">
-    <h2>12-month plan</h2>
+    <div class="plan-head">
+      <h2>Capacity plan</h2>
+      <div class="mode-toggle" id="planMode" role="group" aria-label="Plan month format">
+        <span class="mode-label">Plan by</span>
+        <button type="button" data-mode="date" aria-pressed="false" title="Label months as calendar dates (MMM-YY), anchored to the start month. Set automatically when you import reservations.">Date</button>
+        <button type="button" data-mode="month" aria-pressed="true" title="Label months as sequential numbers (1, 2, 3 …).">Month</button>
+      </div>
+    </div>
     <div class="table-wrap">
       <table id="planTable">
         <thead>
           <tr>
-            <th title="Calendar month in the 12-month plan.">Month</th>
+            <th title="Calendar month in the plan.">Month</th>
             <th title="Capacity Units required for this month. Enter your forecasted demand here.">CU required</th>
-            <th title="Override the Reserved Instance CUs for this month only. Leave blank to use the global RI CUs.">RI CUs (override)</th>
-            <th title="CU provided by the Reserved Instance for this month.">RI CU</th>
+            <th title="Type a reserved-instance CU amount for this month, then click the + button and choose a 1-year or 3-year term. The amount is added to the RI for every month in that term (extending the plan if needed).">Add RI (CUs)</th>
+            <th title="CU provided by the Reserved Instance for this month (global RI plus any reservations active this month).">RI CU</th>
             <th title="CU still needed after the RI is applied. Drives the PAYG top-up SKU.">Shortfall CU</th>
             <th title="Smallest F-SKU (rounded up to the selected increment) that covers the shortfall this month.">PAYG top-up SKU</th>
             <th title="Monthly cost of the Reserved Instance at the selected term.">RI cost</th>
@@ -91,7 +100,7 @@
       </table>
     </div>
     <div class="table-actions">
-      <button id="exportBtn" class="secondary" title="Download the 12-month plan table as a CSV file.">Export CSV</button>
+      <button id="exportBtn" class="secondary" title="Download the plan table as a CSV file.">Export CSV</button>
     </div>
   </section>
 
@@ -106,7 +115,7 @@
 
   <section class="card">
     <h2>What-if: larger up-front RI commitment</h2>
-    <p class="sub">Compare your current plan (RI + per-month PAYG top-up) against a larger reserved capacity purchased up front. PAYG top-up is still applied to any month that exceeds the what-if RI.</p>
+    <p class="sub">Compare three monthly cost curves: paying full PAYG with no reservation, your current capacity plan (RI&nbsp;+&nbsp;per-month PAYG top-up), and a what-if scenario where you start a larger reserved capacity from a chosen calendar month. Months before the what-if start are billed as full PAYG; from the start month on, the what-if RI applies with PAYG top-up for any month that still exceeds it. The chart highlights the what-if start and the resulting savings.</p>
     <div class="row">
       <label title="Alternative larger RI SKU to compare against your current plan. Larger RIs cost more up front but may reduce PAYG top-up.">
         What-if RI SKU
@@ -119,47 +128,64 @@
           <option value="3">3 year</option>
         </select>
       </label>
+      <label title="Calendar month in the plan when the what-if reserved capacity begins. Every month before this is billed as full PAYG; the what-if RI applies from this month onward.">
+        Start RI from
+        <select id="whatIfStart"></select>
+      </label>
       <div class="grow"></div>
       <div class="kpi">
-        <div class="kpi-label">Current annual total</div>
+        <div class="kpi-label">PAYG only (no RI)</div>
+        <div class="kpi-value" id="kpiNoRi">$0</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Capacity plan total</div>
         <div class="kpi-value" id="kpiCurrent">$0</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">What-if annual total</div>
+        <div class="kpi-label">What-if total</div>
         <div class="kpi-value" id="kpiWhatIf">$0</div>
       </div>
       <div class="kpi">
-        <div class="kpi-label">Annual savings</div>
+        <div class="kpi-label">What-if savings vs PAYG</div>
         <div class="kpi-value" id="kpiSavings">$0</div>
       </div>
     </div>
     <div id="whatIfChart"></div>
     <div class="legend">
-      <span><i class="sw cur"></i>Current plan</span>
-      <span><i class="sw wi"></i>What-if plan</span>
+      <span><i class="sw nori"></i>PAYG only (no RI)</span>
+      <span><i class="sw cur"></i>Capacity plan</span>
+      <span><i class="sw wi"></i>What-if (RI from start month)</span>
+      <span><i class="sw start"></i>What-if RI start</span>
     </div>
   </section>
 
   <section class="card pricing">
-    <h2>Pricing (editable, USD/hour)</h2>
-    <p class="sub">Prices auto-populate from the selected region using public Microsoft Fabric list rates (base $0.18 per CU per hour in US regions; multiplied by the region factor). RI rates default to ~40.5% off PAYG. Enter your Enterprise Agreement discounts in the (EA) column headers to apply them to every month's cost. Choose <em>Custom</em> in the region selector to freeze the table and edit any value to match your enterprise agreement.</p>
+    <div class="plan-head">
+      <h2>Pricing (editable, <span id="priceUnitLabel">USD/hour</span>)</h2>
+      <div class="mode-toggle" id="priceUnit" role="group" aria-label="Price display unit">
+        <span class="mode-label">Show</span>
+        <button type="button" data-unit="hour" aria-pressed="true" title="Display list and discounted rates as cost per hour.">Per hour</button>
+        <button type="button" data-unit="month" aria-pressed="false" title="Display list and discounted rates as cost per month (rate × hours per month).">Per month</button>
+      </div>
+    </div>
+    <p class="sub">Prices auto-populate from the selected region using public Microsoft Fabric list rates (base $0.18 per CU per hour in US regions; multiplied by the region factor). RI rates default to ~40.5% off PAYG. Enter your Enterprise Agreement discounts in the (EA) column headers to apply them to every month's cost. Choose <em>Custom</em> in the region selector to freeze the table and edit any value to match your enterprise agreement. Use the toggle to view rates per hour or per month.</p>
     <div class="table-wrap">
       <table id="priceTable">
         <thead>
           <tr>
             <th>SKU</th>
             <th>CU</th>
-            <th>PAYG $/hr</th>
+            <th>PAYG <span class="price-unit-hdr">$/hr</span></th>
             <th class="ea-col" title="Enterprise Agreement discount applied to all PAYG list rates. Flows into every month's PAYG cost.">
-              PAYG $/hr (EA)
+              PAYG <span class="price-unit-hdr">$/hr</span> (EA)
               <span class="ea-head"><input type="text" id="paygDiscount" inputmode="decimal" placeholder="0" />%</span>
             </th>
             <th title="Reserved Instance (1-year) list rate. Enter your Enterprise Agreement discount here to apply it to every month's RI cost.">
-              RI 1Y $/hr
+              RI 1Y <span class="price-unit-hdr">$/hr</span>
               <span class="ea-head"><input type="text" id="riDiscount" inputmode="decimal" placeholder="0" />%</span>
             </th>
             <th class="ea-col" title="Reserved Instance (1-year) rate after the Enterprise Agreement discount.">
-              RI 1Y $/hr (EA)
+              RI 1Y <span class="price-unit-hdr">$/hr</span> (EA)
             </th>
           </tr>
         </thead>
@@ -172,6 +198,6 @@
     <p class="sub">Prices are estimates for planning only. Validate against the Azure pricing page and your enterprise agreement before committing.</p>
   </footer>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>
